@@ -1,0 +1,345 @@
+"""Configuration, SSRF-safe URL validation, and API schemas."""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import socket
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_STORAGE_DIR = BACKEND_DIR / "storage"
+DEFAULT_DATABASE_PATH = DEFAULT_STORAGE_DIR / "executions.db"
+
+BLOCKED_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "metadata.google.internal",
+        "metadata.goog",
+        "metadata.azure.internal",
+        "169.254.169.254",
+    }
+)
+
+
+def sanitize_domain(raw_url: str) -> str:
+    """Extract and sanitize a filesystem-safe domain folder name from a URL."""
+    parsed = urlparse(raw_url.strip())
+    host = (parsed.hostname or raw_url).lower().strip(".")
+    sanitized = re.sub(r"[^a-z0-9.-]+", "_", host).strip("._")
+    return sanitized or "unknown-site"
+
+
+def _is_disallowed_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP address is private, loopback, link-local, reserved, or unspecified."""
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
+def validate_http_url(raw_url: str, *, allow_private: bool = False) -> str:
+    """Validate that a URL is a well-formed public HTTP/HTTPS URL safe from SSRF."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise ValueError("URL cannot be empty.")
+
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported URL scheme '{parsed.scheme}'. Only http and https are allowed.")
+    if not parsed.netloc or not parsed.hostname:
+        raise ValueError(f"Invalid URL '{cleaned}': missing host.")
+
+    hostname = parsed.hostname.lower().rstrip(".")
+    if allow_private:
+        return cleaned
+
+    if hostname in BLOCKED_HOSTNAMES or hostname.endswith(".local") or hostname.endswith(".internal"):
+        raise ValueError(f"Blocked host '{hostname}' is not allowed.")
+
+    try:
+        ip_literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip_literal = None
+
+    if ip_literal is not None:
+        if _is_disallowed_ip(ip_literal):
+            raise ValueError(f"Blocked IP address '{hostname}' is not allowed.")
+        return cleaned
+
+    try:
+        addr_infos = socket.getaddrinfo(
+            hostname,
+            parsed.port or (443 if parsed.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve hostname '{hostname}': {exc}") from exc
+
+    resolved_ips = {info[4][0] for info in addr_infos if info[4]}
+    if not resolved_ips:
+        raise ValueError(f"Hostname '{hostname}' resolved to no addresses.")
+
+    for raw_ip in resolved_ips:
+        ip_obj = ipaddress.ip_address(raw_ip.split("%")[0])
+        if _is_disallowed_ip(ip_obj):
+            raise ValueError(f"Hostname '{hostname}' resolved to disallowed IP '{raw_ip}'.")
+
+    return cleaned
+
+
+class Settings(BaseModel):
+    """Centralized application settings loaded from environment variables."""
+
+    app_name: str = Field(default="Universal Website Screenshot Capture")
+    storage_dir: Path = Field(
+        default_factory=lambda: Path(os.getenv("SCRAPER_STORAGE_DIR", str(DEFAULT_STORAGE_DIR)))
+    )
+    database_path: Path = Field(
+        default_factory=lambda: Path(os.getenv("SCRAPER_DATABASE_PATH", str(DEFAULT_DATABASE_PATH)))
+    )
+    allow_private_urls: bool = Field(
+        default_factory=lambda: os.getenv("SCRAPER_ALLOW_PRIVATE_URLS", "false").lower() in {"1", "true", "yes"}
+    )
+    default_headless: bool = Field(
+        default_factory=lambda: os.getenv("SCRAPER_HEADLESS", "true").lower() not in {"0", "false", "no"}
+    )
+    default_viewport_width: int = Field(default=1440, ge=320, le=3840)
+    default_viewport_height: int = Field(default=900, ge=240, le=2160)
+    default_timeout_ms: int = Field(default=30000, ge=1000, le=120000)
+    default_scroll_step_px: int = Field(default=600, ge=100, le=2000)
+    default_scroll_delay_ms: int = Field(default=300, ge=0, le=5000)
+    default_wait_after_load_ms: int = Field(default=1500, ge=0, le=30000)
+    default_max_scroll_steps: int = Field(default=50, ge=1, le=200)
+    default_enable_long_scroll: bool = Field(default=True)
+    default_enable_load_more: bool = Field(default=False)
+    default_max_load_more_clicks: int = Field(default=5, ge=0, le=50)
+    default_enable_pagination: bool = Field(default=False)
+    default_max_pagination_pages: int = Field(default=3, ge=1, le=20)
+    max_concurrent_captures: int = Field(default=2, ge=1, le=10)
+
+    def resolve_options(self, options: CaptureOptions) -> ResolvedCaptureOptions:
+        """Merge user-supplied CaptureOptions with centralized Settings defaults."""
+        return ResolvedCaptureOptions(
+            headless=self.default_headless if options.headless is None else options.headless,
+            viewport_width=self.default_viewport_width if options.viewport_width is None else options.viewport_width,
+            viewport_height=self.default_viewport_height if options.viewport_height is None else options.viewport_height,
+            timeout_ms=self.default_timeout_ms if options.timeout_ms is None else options.timeout_ms,
+            wait_after_load_ms=self.default_wait_after_load_ms if options.wait_after_load_ms is None else options.wait_after_load_ms,
+            scroll_step_px=self.default_scroll_step_px if options.scroll_step_px is None else options.scroll_step_px,
+            scroll_delay_ms=self.default_scroll_delay_ms if options.scroll_delay_ms is None else options.scroll_delay_ms,
+            max_scroll_steps=self.default_max_scroll_steps if options.max_scroll_steps is None else options.max_scroll_steps,
+            enable_long_scroll=self.default_enable_long_scroll if options.enable_long_scroll is None else options.enable_long_scroll,
+            enable_load_more=self.default_enable_load_more if options.enable_load_more is None else options.enable_load_more,
+            max_load_more_clicks=self.default_max_load_more_clicks if options.max_load_more_clicks is None else options.max_load_more_clicks,
+            enable_pagination=self.default_enable_pagination if options.enable_pagination is None else options.enable_pagination,
+            max_pagination_pages=self.default_max_pagination_pages if options.max_pagination_pages is None else options.max_pagination_pages,
+            capture_viewport=options.capture_viewport,
+            capture_full_page=options.capture_full_page,
+            dismiss_popups=options.dismiss_popups,
+        )
+
+
+class CaptureOptions(BaseModel):
+    """Optional per-request overrides for browser and screenshot capture."""
+
+    headless: bool | None = Field(default=None, description="Run Chromium in headless mode.")
+    viewport_width: int | None = Field(default=None, ge=320, le=3840)
+    viewport_height: int | None = Field(default=None, ge=240, le=2160)
+    timeout_ms: int | None = Field(default=None, ge=1000, le=120000)
+    wait_after_load_ms: int | None = Field(default=None, ge=0, le=30000)
+    scroll_step_px: int | None = Field(default=None, ge=100, le=2000)
+    scroll_delay_ms: int | None = Field(default=None, ge=0, le=5000)
+    max_scroll_steps: int | None = Field(default=None, ge=1, le=200)
+    enable_long_scroll: bool | None = Field(default=None)
+    enable_load_more: bool | None = Field(default=None)
+    max_load_more_clicks: int | None = Field(default=None, ge=0, le=50)
+    enable_pagination: bool | None = Field(default=None)
+    max_pagination_pages: int | None = Field(default=None, ge=1, le=20)
+    capture_viewport: bool = Field(default=True)
+    capture_full_page: bool = Field(default=True)
+    dismiss_popups: bool = Field(default=True)
+
+    @model_validator(mode="after")
+    def ensure_at_least_one_capture(self) -> CaptureOptions:
+        """Ensure at least one screenshot type is enabled."""
+        if not self.capture_viewport and not self.capture_full_page:
+            raise ValueError("At least one of capture_viewport or capture_full_page must be True.")
+        return self
+
+
+class ResolvedCaptureOptions(BaseModel):
+    """Fully resolved capture options with concrete values."""
+
+    headless: bool
+    viewport_width: int
+    viewport_height: int
+    timeout_ms: int
+    wait_after_load_ms: int
+    scroll_step_px: int
+    scroll_delay_ms: int
+    max_scroll_steps: int
+    enable_long_scroll: bool
+    enable_load_more: bool
+    max_load_more_clicks: int
+    enable_pagination: bool
+    max_pagination_pages: int
+    capture_viewport: bool
+    capture_full_page: bool
+    dismiss_popups: bool
+
+
+class CaptureRequest(BaseModel):
+    """Request payload accepting either a single URL or a list of URLs."""
+
+    url: str | None = Field(default=None, description="Single website URL to capture.")
+    urls: list[str] | None = Field(default=None, description="Multiple website URLs to capture.")
+    options: CaptureOptions = Field(default_factory=CaptureOptions)
+
+    @field_validator("url")
+    @classmethod
+    def validate_single_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("URL cannot be empty.")
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+            raise ValueError(f"Invalid HTTP/HTTPS URL '{cleaned}'.")
+        return cleaned
+
+    @field_validator("urls")
+    @classmethod
+    def validate_url_list(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return [cls.validate_single_url(item) or "" for item in value]
+
+    @model_validator(mode="after")
+    def resolve_urls(self) -> CaptureRequest:
+        """Ensure at least one valid URL is provided."""
+        if not self.resolved_urls:
+            raise ValueError("Provide either 'url' or a non-empty 'urls' list.")
+        return self
+
+    @property
+    def resolved_urls(self) -> list[str]:
+        """Return deduplicated ordered list of URLs to capture."""
+        items: list[str] = []
+        if self.url:
+            items.append(self.url)
+        if self.urls:
+            items.extend(self.urls)
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for item in items:
+            if item not in seen:
+                seen.add(item)
+                ordered.append(item)
+        return ordered
+
+
+class ExecutionRecord(BaseModel):
+    """Persisted metadata for a single website capture execution."""
+
+    execution_id: str
+    domain: str | None = None
+    website_url: str
+    page_title: str | None = None
+    final_url: str | None = None
+    execution_timestamp: str
+    duration_seconds: float | None = None
+    viewport_dimensions: list[int] | None = None
+    full_page_dimensions: list[int] | None = None
+    viewport_screenshot_path: str | None = None
+    full_page_screenshot_path: str | None = None
+    scroll_screenshot_paths: list[str] = Field(default_factory=list)
+    page_screenshot_paths: list[str] = Field(default_factory=list)
+    pages_captured: int = 1
+    load_more_clicks: int = 0
+    metadata_path: str | None = None
+    status: Literal["pending", "running", "completed", "failed"]
+    error_details: str | None = None
+
+
+class CaptureResponse(BaseModel):
+    """Response returned by POST /api/capture."""
+
+    executions: list[ExecutionRecord]
+
+
+class ScreenshotItem(BaseModel):
+    """Metadata and safe API URLs for a single captured screenshot."""
+
+    filename: str
+    kind: Literal["viewport", "full_page", "scroll", "page"]
+    relative_path: str
+    url: str
+    download_url: str
+    width: int | None = None
+    height: int | None = None
+    size_bytes: int
+
+
+class ExecutionScreenshotsResponse(BaseModel):
+    """Response returned by GET /api/executions/{execution_id}/screenshots."""
+
+    execution_id: str
+    domain: str | None = None
+    screenshots: list[ScreenshotItem]
+
+
+class WebsiteSummary(BaseModel):
+    """Website-wise grouped capture summary."""
+
+    domain: str
+    total_captures: int
+    completed_captures: int
+    failed_captures: int
+    latest_timestamp: str
+    latest_status: str
+    executions: list[ExecutionRecord]
+
+
+class WebsitesResponse(BaseModel):
+    """Response returned by GET /api/websites."""
+
+    total_websites: int
+    total_captures: int
+    websites: list[WebsiteSummary]
+
+
+class HealthResponse(BaseModel):
+    """Response returned by GET /api/health."""
+
+    status: str
+    database_connected: bool
+    database_path: str
+    storage_dir: str
+
+
+def resolve_screenshot_path(stored_path: str, storage_dir: Path) -> Path:
+    """Resolve either a portable relative path or legacy absolute path to a local Path."""
+    candidate = Path(stored_path)
+    if candidate.is_absolute():
+        return candidate
+    if stored_path.startswith("storage/"):
+        return storage_dir.parent / candidate
+    return storage_dir / candidate
+
+
+def get_settings() -> Settings:
+    """Return application settings."""
+    return Settings()
