@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+.vite/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Project runtime data, tests & archives
+backend/storage/
+backend/tests/
+*.db
+*.log
+*.zip
+
+# OS / Editor
+*.local
+.DS_Store
+Thumbs.db
+backend.zip
+buiold.md
