@@ -12,6 +12,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  Route,
   SlidersHorizontal,
   Trash2,
   X,
@@ -27,6 +28,7 @@ import {
   fetchWebsites,
   resolveApiUrl,
 } from "./api";
+import JourneyAutomation from "./components/JourneyAutomation";
 import type {
   CaptureOptionsPayload,
   ExecutionRecord,
@@ -98,6 +100,7 @@ export default function App() {
   const [websites, setWebsites] = useState<WebsiteSummary[]>([]);
   const [totalCaptures, setTotalCaptures] = useState(0);
   const [totalWebsites, setTotalWebsites] = useState(0);
+  const [activeTab, setActiveTab] = useState<"capture" | "journey">("capture");
   const [viewMode, setViewMode] = useState<"history" | "websites">("history");
 
   const [selectedExecution, setSelectedExecution] = useState<ExecutionRecord | null>(null);
@@ -145,6 +148,9 @@ export default function App() {
 
   const openCaptureDetails = async (record: ExecutionRecord) => {
     setSelectedExecution(record);
+    if (record.execution_type === "journey") {
+      setActiveTab("journey");
+    }
     setScreenshots([]);
     setLoadingShots(true);
     try {
@@ -312,26 +318,69 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
+        {/* Mode Switcher Tabs & Global Metrics */}
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div
+            role="tablist"
+            aria-label="Workspace mode"
+            className="inline-flex rounded-xl border border-slate-800 bg-slate-900/90 p-1 shadow-lg"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "capture"}
+              onClick={() => setActiveTab("capture")}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
+                activeTab === "capture"
+                  ? "bg-indigo-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Camera className="h-4 w-4" />
+              Screenshot Capture
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "journey"}
+              onClick={() => setActiveTab("journey")}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
+                activeTab === "journey"
+                  ? "bg-emerald-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Route className="h-4 w-4" />
+              Journey Automation
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2 text-xs">
+              <Layers className="h-4 w-4 text-indigo-400" />
+              <span className="text-slate-400">Captures:</span>
+              <span className="font-semibold text-white">{totalCaptures}</span>
+            </div>
+            <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3.5 py-2 text-xs">
+              <Globe className="h-4 w-4 text-emerald-400" />
+              <span className="text-slate-400">Websites:</span>
+              <span className="font-semibold text-white">{totalWebsites}</span>
+            </div>
+          </div>
+        </div>
+
         {/* Dashboard: URL Input & Summary Metrics */}
-        <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6 shadow-xl">
+        <section
+          className={`rounded-2xl border border-slate-800 bg-slate-900/70 p-6 shadow-xl ${
+            activeTab === "capture" ? "block" : "hidden"
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold text-white">Capture Any Public Website</h2>
               <p className="mt-1 text-sm text-slate-400">
                 Paste a public HTTP or HTTPS URL to capture viewport, full-page, and scroll tiles.
               </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-xs">
-                <Layers className="h-4 w-4 text-indigo-400" />
-                <span className="text-slate-400">Captures:</span>
-                <span className="font-semibold text-white">{totalCaptures}</span>
-              </div>
-              <div className="inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2 text-xs">
-                <Globe className="h-4 w-4 text-emerald-400" />
-                <span className="text-slate-400">Websites:</span>
-                <span className="font-semibold text-white">{totalWebsites}</span>
-              </div>
             </div>
           </div>
 
@@ -594,6 +643,16 @@ export default function App() {
           )}
         </section>
 
+        {/* Journey Automation */}
+        <div className={activeTab === "journey" ? "block" : "hidden"}>
+          <JourneyAutomation
+            onJourneyComplete={async () => {
+              await loadData();
+            }}
+            inspectedExecution={selectedExecution}
+          />
+        </div>
+
         {/* Capture Details Drawer / Panel */}
         {selectedExecution && (
           <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-2xl">
@@ -827,7 +886,14 @@ export default function App() {
                     {executions.map((rec) => (
                       <tr key={rec.execution_id} className="hover:bg-slate-800/30">
                         <td className="py-3 pr-4 font-medium text-white">
-                          {rec.domain || "—"}
+                          <div className="flex items-center gap-2">
+                            <span>{rec.domain || "—"}</span>
+                            {rec.execution_type === "journey" && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300 ring-1 ring-emerald-500/30">
+                                {rec.journey_name || "journey"}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="max-w-xs truncate py-3 pr-4 text-slate-300" title={rec.website_url}>
                           {rec.website_url}

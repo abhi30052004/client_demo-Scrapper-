@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from .config import ExecutionRecord, sanitize_domain
+from .config import ExecutionRecord, JourneyStepResult, sanitize_domain
 
 CREATE_EXECUTIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS executions (
@@ -18,12 +18,19 @@ CREATE TABLE IF NOT EXISTS executions (
     final_url TEXT,
     execution_timestamp TEXT NOT NULL,
     duration_seconds REAL,
+    execution_type TEXT DEFAULT 'capture',
+    journey_name TEXT,
     viewport_dimensions TEXT,
     full_page_dimensions TEXT,
     viewport_screenshot_path TEXT,
     full_page_screenshot_path TEXT,
     scroll_screenshot_paths TEXT,
     page_screenshot_paths TEXT,
+    journey_screenshot_paths TEXT,
+    journey_steps TEXT,
+    selected_options TEXT,
+    discovered_options TEXT,
+    pricing_summary TEXT,
     pages_captured INTEGER,
     load_more_clicks INTEGER,
     metadata_path TEXT,
@@ -35,10 +42,17 @@ CREATE TABLE IF NOT EXISTS executions (
 MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("domain", "TEXT"),
     ("duration_seconds", "REAL"),
+    ("execution_type", "TEXT"),
+    ("journey_name", "TEXT"),
     ("viewport_dimensions", "TEXT"),
     ("full_page_dimensions", "TEXT"),
     ("scroll_screenshot_paths", "TEXT"),
     ("page_screenshot_paths", "TEXT"),
+    ("journey_screenshot_paths", "TEXT"),
+    ("journey_steps", "TEXT"),
+    ("selected_options", "TEXT"),
+    ("discovered_options", "TEXT"),
+    ("pricing_summary", "TEXT"),
     ("pages_captured", "INTEGER"),
     ("load_more_clicks", "INTEGER"),
     ("metadata_path", "TEXT"),
@@ -88,10 +102,34 @@ def _parse_json_list(raw: str | None) -> list | None:
         return None
 
 
+def _parse_json_dict(raw: str | None) -> dict:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+def _parse_journey_steps(raw: str | None) -> list[JourneyStepResult]:
+    items = _parse_json_list(raw) or []
+    steps: list[JourneyStepResult] = []
+    for item in items:
+        if isinstance(item, dict):
+            try:
+                steps.append(JourneyStepResult.model_validate(item))
+            except Exception:
+                continue
+    return steps
+
+
 def _row_to_record(row: sqlite3.Row) -> ExecutionRecord:
     """Convert a SQLite row into an ExecutionRecord model."""
     keys = row.keys()
     domain = row["domain"] if "domain" in keys and row["domain"] else sanitize_domain(row["website_url"])
+    raw_type = row["execution_type"] if "execution_type" in keys and row["execution_type"] else "capture"
+    exec_type = "journey" if raw_type == "journey" else "capture"
     return ExecutionRecord(
         execution_id=row["execution_id"],
         domain=domain,
@@ -100,6 +138,8 @@ def _row_to_record(row: sqlite3.Row) -> ExecutionRecord:
         final_url=row["final_url"],
         execution_timestamp=row["execution_timestamp"],
         duration_seconds=row["duration_seconds"] if "duration_seconds" in keys else None,
+        execution_type=exec_type,
+        journey_name=row["journey_name"] if "journey_name" in keys else None,
         viewport_dimensions=_parse_json_list(row["viewport_dimensions"]) if "viewport_dimensions" in keys else None,
         full_page_dimensions=_parse_json_list(row["full_page_dimensions"]) if "full_page_dimensions" in keys else None,
         viewport_screenshot_path=row["viewport_screenshot_path"],
@@ -110,6 +150,13 @@ def _row_to_record(row: sqlite3.Row) -> ExecutionRecord:
         page_screenshot_paths=_parse_json_list(row["page_screenshot_paths"]) or []
         if "page_screenshot_paths" in keys
         else [],
+        journey_screenshot_paths=_parse_json_list(row["journey_screenshot_paths"]) or []
+        if "journey_screenshot_paths" in keys
+        else [],
+        journey_steps=_parse_journey_steps(row["journey_steps"]) if "journey_steps" in keys else [],
+        selected_options=_parse_json_dict(row["selected_options"]) if "selected_options" in keys else {},
+        discovered_options=_parse_json_dict(row["discovered_options"]) if "discovered_options" in keys else {},
+        pricing_summary=_parse_json_dict(row["pricing_summary"]) if "pricing_summary" in keys else {},
         pages_captured=row["pages_captured"] if "pages_captured" in keys and row["pages_captured"] is not None else 1,
         load_more_clicks=row["load_more_clicks"] if "load_more_clicks" in keys and row["load_more_clicks"] is not None else 0,
         metadata_path=row["metadata_path"] if "metadata_path" in keys else None,
@@ -131,18 +178,25 @@ def create_execution(database_path: Path, record: ExecutionRecord) -> None:
                 final_url,
                 execution_timestamp,
                 duration_seconds,
+                execution_type,
+                journey_name,
                 viewport_dimensions,
                 full_page_dimensions,
                 viewport_screenshot_path,
                 full_page_screenshot_path,
                 scroll_screenshot_paths,
                 page_screenshot_paths,
+                journey_screenshot_paths,
+                journey_steps,
+                selected_options,
+                discovered_options,
+                pricing_summary,
                 pages_captured,
                 load_more_clicks,
                 metadata_path,
                 status,
                 error_details
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 record.execution_id,
@@ -152,12 +206,19 @@ def create_execution(database_path: Path, record: ExecutionRecord) -> None:
                 record.final_url,
                 record.execution_timestamp,
                 record.duration_seconds,
+                record.execution_type,
+                record.journey_name,
                 json.dumps(record.viewport_dimensions) if record.viewport_dimensions else None,
                 json.dumps(record.full_page_dimensions) if record.full_page_dimensions else None,
                 record.viewport_screenshot_path,
                 record.full_page_screenshot_path,
                 json.dumps(record.scroll_screenshot_paths),
                 json.dumps(record.page_screenshot_paths),
+                json.dumps(record.journey_screenshot_paths),
+                json.dumps([step.model_dump() for step in record.journey_steps]),
+                json.dumps(record.selected_options),
+                json.dumps(record.discovered_options),
+                json.dumps(record.pricing_summary),
                 record.pages_captured,
                 record.load_more_clicks,
                 record.metadata_path,
@@ -177,12 +238,19 @@ def update_execution(database_path: Path, record: ExecutionRecord) -> None:
                 page_title = ?,
                 final_url = ?,
                 duration_seconds = ?,
+                execution_type = ?,
+                journey_name = ?,
                 viewport_dimensions = ?,
                 full_page_dimensions = ?,
                 viewport_screenshot_path = ?,
                 full_page_screenshot_path = ?,
                 scroll_screenshot_paths = ?,
                 page_screenshot_paths = ?,
+                journey_screenshot_paths = ?,
+                journey_steps = ?,
+                selected_options = ?,
+                discovered_options = ?,
+                pricing_summary = ?,
                 pages_captured = ?,
                 load_more_clicks = ?,
                 metadata_path = ?,
@@ -195,12 +263,19 @@ def update_execution(database_path: Path, record: ExecutionRecord) -> None:
                 record.page_title,
                 record.final_url,
                 record.duration_seconds,
+                record.execution_type,
+                record.journey_name,
                 json.dumps(record.viewport_dimensions) if record.viewport_dimensions else None,
                 json.dumps(record.full_page_dimensions) if record.full_page_dimensions else None,
                 record.viewport_screenshot_path,
                 record.full_page_screenshot_path,
                 json.dumps(record.scroll_screenshot_paths),
                 json.dumps(record.page_screenshot_paths),
+                json.dumps(record.journey_screenshot_paths),
+                json.dumps([step.model_dump() for step in record.journey_steps]),
+                json.dumps(record.selected_options),
+                json.dumps(record.discovered_options),
+                json.dumps(record.pricing_summary),
                 record.pages_captured,
                 record.load_more_clicks,
                 record.metadata_path,

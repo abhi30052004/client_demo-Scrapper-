@@ -251,8 +251,115 @@ class CaptureRequest(BaseModel):
         return ordered
 
 
+DEFAULT_JOURNEY_URLS: dict[str, str] = {
+    "uswitch": "https://www.uswitch.com/mobiles/",
+    "three_uk": "https://www.three.co.uk/",
+}
+
+
+class JourneyStepSpec(BaseModel):
+    """Configurable step specification for custom or parameterized journeys."""
+
+    action: Literal[
+        "navigate",
+        "click",
+        "open_menu",
+        "select_dropdown",
+        "expand_see_more",
+        "read_variants",
+        "select_storage",
+        "select_colour",
+        "select_plan",
+        "select_addon",
+        "select_insurance",
+        "add_to_basket",
+        "verify_state",
+        "wait",
+    ]
+    label: str = Field(min_length=1, max_length=120)
+    selector: str | None = None
+    value: str | None = None
+    verify_selector: str | None = None
+    verify_text: str | None = None
+    optional: bool = False
+    capture_screenshot: bool = True
+    timeout_ms: int = Field(default=8000, ge=500, le=60000)
+
+
+class JourneyStepResult(BaseModel):
+    """Execution result and verification state for a single journey step."""
+
+    step_index: int
+    step_name: str
+    action: str
+    status: Literal["completed", "skipped", "failed"]
+    message: str | None = None
+    url: str | None = None
+    verified: bool = False
+    verification_detail: str | None = None
+    screenshot_path: str | None = None
+    screenshot_url: str | None = None
+    discovered: dict[str, object] = Field(default_factory=dict)
+    selected: dict[str, object] = Field(default_factory=dict)
+    duration_ms: int = 0
+
+
+class JourneyRequest(BaseModel):
+    """Request payload to execute a website interaction journey."""
+
+    website_url: str | None = Field(default=None, description="Target website URL.")
+    journey_type: Literal["auto", "uswitch", "three_uk", "custom"] = Field(default="auto")
+    brand: str | None = Field(default=None)
+    device_model: str | None = Field(default=None)
+    custom_device: str | None = Field(default=None)
+    storage: str | None = Field(default=None)
+    colour: str | None = Field(default=None)
+    plan_preference: str | None = Field(default=None)
+    contract_term: str | None = Field(default=None)
+    upfront_payment: str | None = Field(default=None)
+    include_addons: bool = Field(default=False)
+    include_insurance: bool = Field(default=False)
+    add_to_basket: bool = Field(default=True)
+    steps: list[JourneyStepSpec] = Field(default_factory=list)
+    options: CaptureOptions = Field(default_factory=CaptureOptions)
+
+    @field_validator("website_url")
+    @classmethod
+    def validate_website_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or not parsed.hostname:
+            raise ValueError(f"Invalid HTTP/HTTPS URL '{cleaned}'.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def resolve_defaults(self) -> JourneyRequest:
+        """Resolve default URL from journey preset and enforce valid configuration."""
+        if not self.website_url:
+            default_url = DEFAULT_JOURNEY_URLS.get(self.journey_type)
+            if not default_url:
+                raise ValueError("Provide 'website_url' or choose a built-in journey_type ('uswitch' or 'three_uk').")
+            self.website_url = default_url
+        if self.journey_type == "custom" and not self.steps:
+            raise ValueError("Custom journey requires at least one step in 'steps'.")
+        return self
+
+    @property
+    def target_device(self) -> str | None:
+        """Return custom_device when provided, otherwise device_model."""
+        if self.custom_device and self.custom_device.strip():
+            return self.custom_device.strip()
+        if self.device_model and self.device_model.strip():
+            return self.device_model.strip()
+        return None
+
+
 class ExecutionRecord(BaseModel):
-    """Persisted metadata for a single website capture execution."""
+    """Persisted metadata for a single website capture or journey execution."""
 
     execution_id: str
     domain: str | None = None
@@ -261,12 +368,19 @@ class ExecutionRecord(BaseModel):
     final_url: str | None = None
     execution_timestamp: str
     duration_seconds: float | None = None
+    execution_type: Literal["capture", "journey"] = "capture"
+    journey_name: str | None = None
     viewport_dimensions: list[int] | None = None
     full_page_dimensions: list[int] | None = None
     viewport_screenshot_path: str | None = None
     full_page_screenshot_path: str | None = None
     scroll_screenshot_paths: list[str] = Field(default_factory=list)
     page_screenshot_paths: list[str] = Field(default_factory=list)
+    journey_screenshot_paths: list[str] = Field(default_factory=list)
+    journey_steps: list[JourneyStepResult] = Field(default_factory=list)
+    selected_options: dict[str, object] = Field(default_factory=dict)
+    discovered_options: dict[str, list[str]] = Field(default_factory=dict)
+    pricing_summary: dict[str, object] = Field(default_factory=dict)
     pages_captured: int = 1
     load_more_clicks: int = 0
     metadata_path: str | None = None
@@ -280,11 +394,40 @@ class CaptureResponse(BaseModel):
     executions: list[ExecutionRecord]
 
 
+class JourneyResponse(BaseModel):
+    """Response returned by POST /api/journeys/run."""
+
+    execution: ExecutionRecord
+    journey_type: str
+    steps: list[JourneyStepResult]
+    selected_options: dict[str, object] = Field(default_factory=dict)
+    discovered_options: dict[str, list[str]] = Field(default_factory=dict)
+    pricing_summary: dict[str, object] = Field(default_factory=dict)
+
+
+class JourneyPreset(BaseModel):
+    """Metadata describing a built-in website journey preset."""
+
+    id: str
+    name: str
+    default_url: str
+    description: str
+    brands: list[str]
+    devices_by_brand: dict[str, list[str]]
+    supports_basket: bool = False
+
+
+class JourneyPresetsResponse(BaseModel):
+    """Response returned by GET /api/journeys/presets."""
+
+    presets: list[JourneyPreset]
+
+
 class ScreenshotItem(BaseModel):
     """Metadata and safe API URLs for a single captured screenshot."""
 
     filename: str
-    kind: Literal["viewport", "full_page", "scroll", "page"]
+    kind: Literal["viewport", "full_page", "scroll", "page", "journey"]
     relative_path: str
     url: str
     download_url: str

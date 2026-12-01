@@ -5,6 +5,9 @@ import type {
   ExecutionRecord,
   ExecutionScreenshotsResponse,
   HealthResponse,
+  JourneyPresetsResponse,
+  JourneyRequestPayload,
+  JourneyResponse,
   WebsitesResponse,
 } from "./types";
 
@@ -78,4 +81,16 @@ export function deleteExecution(executionId: string): Promise<DeleteExecutionRes
       method: "DELETE",
     }
   );
+}
+
+export function fetchJourneyPresets(): Promise<JourneyPresetsResponse> {
+  return requestJson<JourneyPresetsResponse>("/api/journeys/presets");
+}
+
+export function runJourney(payload: JourneyRequestPayload): Promise<JourneyResponse> {
+  return requestJson<JourneyResponse>("/api/journeys/run", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
 }

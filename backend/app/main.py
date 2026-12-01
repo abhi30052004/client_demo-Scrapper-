@@ -23,6 +23,9 @@ from .config import (
     ExecutionRecord,
     ExecutionScreenshotsResponse,
     HealthResponse,
+    JourneyPresetsResponse,
+    JourneyRequest,
+    JourneyResponse,
     ScreenshotItem,
     Settings,
     WebsiteSummary,
@@ -42,6 +45,7 @@ from .database import (
     list_all_executions,
     list_executions,
 )
+from .journeys import JOURNEY_PRESETS, run_journey
 
 logger = logging.getLogger(__name__)
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9_.-]+\.png$")
@@ -109,6 +113,8 @@ def _collect_execution_screenshots(
         candidates.append(("scroll", spath))
     for ppath in record.page_screenshot_paths:
         candidates.append(("page", ppath))
+    for jpath in record.journey_screenshot_paths:
+        candidates.append(("journey", jpath))
 
     items: list[tuple[ScreenshotItem, Path]] = []
     for kind, stored_path in candidates:
@@ -192,6 +198,33 @@ async def capture_endpoint(
             settings=settings,
         )
     return CaptureResponse(executions=executions)
+
+
+@app.get("/api/journeys/presets", response_model=JourneyPresetsResponse)
+async def list_journey_presets_endpoint() -> JourneyPresetsResponse:
+    """Return available built-in website journey presets and device catalogs."""
+    return JourneyPresetsResponse(presets=JOURNEY_PRESETS)
+
+
+@app.post("/api/journeys/run", response_model=JourneyResponse)
+async def run_journey_endpoint(
+    request: Request,
+    payload: JourneyRequest,
+    settings: Settings = Depends(get_settings),
+) -> JourneyResponse:
+    """Validate target URL against SSRF rules and execute an automated multi-step journey."""
+    assert payload.website_url is not None
+    try:
+        validate_http_url(payload.website_url, allow_private=settings.allow_private_urls)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    settings.storage_dir.mkdir(parents=True, exist_ok=True)
+    init_db(settings.database_path)
+
+    semaphore = _get_capture_semaphore(request, settings.max_concurrent_captures)
+    async with semaphore:
+        return await run_journey(payload, settings)
 
 
 @app.get("/api/executions", response_model=list[ExecutionRecord])
