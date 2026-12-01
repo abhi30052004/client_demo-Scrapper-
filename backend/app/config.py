@@ -127,6 +127,8 @@ class Settings(BaseModel):
     default_max_load_more_clicks: int = Field(default=5, ge=0, le=50)
     default_enable_pagination: bool = Field(default=False)
     default_max_pagination_pages: int = Field(default=3, ge=1, le=20)
+    default_crawl_site: bool = Field(default=False)
+    default_max_crawl_pages: int = Field(default=25, ge=1, le=200)
     max_concurrent_captures: int = Field(default=2, ge=1, le=10)
 
     def resolve_options(self, options: CaptureOptions) -> ResolvedCaptureOptions:
@@ -145,6 +147,8 @@ class Settings(BaseModel):
             max_load_more_clicks=self.default_max_load_more_clicks if options.max_load_more_clicks is None else options.max_load_more_clicks,
             enable_pagination=self.default_enable_pagination if options.enable_pagination is None else options.enable_pagination,
             max_pagination_pages=self.default_max_pagination_pages if options.max_pagination_pages is None else options.max_pagination_pages,
+            crawl_site=self.default_crawl_site if options.crawl_site is None else options.crawl_site,
+            max_crawl_pages=self.default_max_crawl_pages if options.max_crawl_pages is None else options.max_crawl_pages,
             capture_viewport=options.capture_viewport,
             capture_full_page=options.capture_full_page,
             dismiss_popups=options.dismiss_popups,
@@ -167,6 +171,11 @@ class CaptureOptions(BaseModel):
     max_load_more_clicks: int | None = Field(default=None, ge=0, le=50)
     enable_pagination: bool | None = Field(default=None)
     max_pagination_pages: int | None = Field(default=None, ge=1, le=20)
+    crawl_site: bool | None = Field(
+        default=None,
+        description="Follow same-site links from the start URL and capture a full-page screenshot of every page found.",
+    )
+    max_crawl_pages: int | None = Field(default=None, ge=1, le=200)
     capture_viewport: bool = Field(default=True)
     capture_full_page: bool = Field(default=True)
     dismiss_popups: bool = Field(default=True)
@@ -195,6 +204,8 @@ class ResolvedCaptureOptions(BaseModel):
     max_load_more_clicks: int
     enable_pagination: bool
     max_pagination_pages: int
+    crawl_site: bool = False
+    max_crawl_pages: int = 25
     capture_viewport: bool
     capture_full_page: bool
     dismiss_popups: bool

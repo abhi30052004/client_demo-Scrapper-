@@ -8,6 +8,8 @@ export interface CaptureOptionsPayload {
   max_scroll_steps: number;
   max_load_more_clicks: number;
   max_pagination_pages: number;
+  crawl_site: boolean;
+  max_crawl_pages: number;
 }
 
 export interface JourneyStepSpec {

@@ -125,6 +125,8 @@ export default function App() {
     max_scroll_steps: 50,
     max_load_more_clicks: 5,
     max_pagination_pages: 3,
+    crawl_site: true,
+    max_crawl_pages: 25,
   });
 
   const loadData = useCallback(async () => {
@@ -530,7 +532,7 @@ export default function App() {
           )}
 
           {showSettings && (
-            <div className="mt-4 grid gap-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-sm sm:grid-cols-3">
+            <div className="mt-4 grid gap-4 rounded-xl border border-slate-800 bg-slate-950/70 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-2">
                 <label className="flex items-center gap-2 text-slate-200">
                   <input
@@ -626,6 +628,40 @@ export default function App() {
                       }))
                     }
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2">
+                <label className="flex items-center gap-2 text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={captureOptions.crawl_site}
+                    onChange={(e) =>
+                      setCaptureOptions((prev) => ({
+                        ...prev,
+                        crawl_site: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-600"
+                  />
+                  Capture Entire Site
+                </label>
+                <label className="block text-xs text-slate-400">
+                  Max Site Pages
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={captureOptions.max_crawl_pages}
+                    disabled={!captureOptions.crawl_site}
+                    onChange={(e) =>
+                      setCaptureOptions((prev) => ({
+                        ...prev,
+                        max_crawl_pages: Math.max(1, Math.min(200, Number(e.target.value) || 1)),
+                      }))
+                    }
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white disabled:opacity-50"
                   />
                 </label>
               </div>
@@ -772,7 +808,7 @@ export default function App() {
                           className="h-full w-full object-cover object-top"
                         />
                         <span className="absolute left-2 top-2 rounded-md bg-slate-950/80 px-2 py-0.5 text-xs font-medium text-slate-200 ring-1 ring-slate-700">
-                          {shot.kind}
+                          {shot.filename.startsWith("site_") ? "site page" : shot.kind}
                         </span>
                       </div>
                       <div className="flex items-center justify-between gap-2 p-3">

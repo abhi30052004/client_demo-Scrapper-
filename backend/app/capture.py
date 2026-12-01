@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sys
 import time
 import traceback
@@ -13,7 +14,7 @@ from contextlib import suppress
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse, urlunparse
 
 from PIL import Image
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
@@ -222,6 +223,159 @@ async def _capture_full_page_to_file(
     return []
 
 
+SKIPPED_LINK_EXTENSIONS: tuple[str, ...] = (
+    ".pdf", ".zip", ".rar", ".7z", ".gz", ".tar", ".exe", ".dmg", ".msi", ".apk",
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif",
+    ".mp4", ".webm", ".mov", ".avi", ".mp3", ".wav", ".ogg",
+    ".css", ".js", ".json", ".xml", ".txt", ".csv", ".xls", ".xlsx", ".doc", ".docx", ".ppt", ".pptx",
+)
+
+
+def _normalize_crawl_url(raw_url: str) -> str | None:
+    """Normalize a URL for crawl de-duplication; return None for non-page links.
+
+    Plain #anchors are dropped (same page), but hash-router routes like '#/products' are kept.
+    """
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    base, fragment = urldefrag(raw_url)
+    parsed = urlparse(base)
+    path = parsed.path or "/"
+    if path.lower().endswith(SKIPPED_LINK_EXTENSIONS):
+        return None
+    if len(path) > 1 and path.endswith("/"):
+        path = path.rstrip("/")
+    normalized = urlunparse(
+        (parsed.scheme.lower(), (parsed.netloc or "").lower(), path, "", parsed.query, "")
+    )
+    if fragment.startswith("/") or fragment.startswith("!/"):
+        normalized = f"{normalized}#{fragment}"
+    return normalized
+
+
+def _same_site(host_a: str, host_b: str) -> bool:
+    """Treat 'www.example.com' and 'example.com' as the same site."""
+    return host_a.lower().removeprefix("www.") == host_b.lower().removeprefix("www.")
+
+
+def _slug_for_url(url: str, max_len: int = 60) -> str:
+    """Build a filesystem-safe slug from a URL's path/query/hash route for screenshot filenames."""
+    parsed = urlparse(url)
+    raw = f"{parsed.path} {parsed.query} {parsed.fragment}".strip()
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", raw).strip("-").lower()
+    return (slug or "home")[:max_len].strip("-") or "home"
+
+
+async def _extract_same_site_links(page: Page, base_host: str) -> list[str]:
+    """Collect normalized same-site page links (anchor hrefs) from the current page in DOM order."""
+    try:
+        hrefs: list[str] = await page.evaluate(
+            """
+            () => Array.from(document.querySelectorAll('a[href]'))
+                .filter((a) => !a.hasAttribute('download'))
+                .map((a) => a.href)
+            """
+        )
+    except Exception:
+        return []
+    links: list[str] = []
+    seen: set[str] = set()
+    for href in hrefs:
+        normalized = _normalize_crawl_url(href)
+        if not normalized or normalized in seen:
+            continue
+        if not _same_site(urlparse(normalized).hostname or "", base_host):
+            continue
+        seen.add(normalized)
+        links.append(normalized)
+    return links
+
+
+async def _crawl_site_pages(
+    page: Page,
+    start_url: str,
+    seed_links: list[str],
+    options: ResolvedCaptureOptions,
+    screenshots_dir: Path,
+    storage_dir: Path,
+    allow_private_urls: bool,
+) -> tuple[list[str], int]:
+    """Breadth-first crawl of same-site links, saving a full-page screenshot per discovered page.
+
+    Returns (portable screenshot paths, load-more clicks). The start page itself is not re-captured.
+    """
+    base_host = (urlparse(start_url).hostname or "").lower()
+    start_norm = _normalize_crawl_url(start_url) or start_url
+    visited: set[str] = {start_norm}
+    queue: list[str] = [link for link in seed_links if link != start_norm]
+    queued: set[str] = set(queue)
+    saved_paths: list[str] = []
+    load_more_clicks = 0
+    # The start page counts as page 1, so crawl up to max_crawl_pages - 1 additional pages.
+    remaining = max(0, options.max_crawl_pages - 1)
+    page_num = 1
+
+    while queue and remaining > 0:
+        target = queue.pop(0)
+        if target in visited:
+            continue
+        visited.add(target)
+        try:
+            await navigate_to_url(
+                page,
+                target,
+                timeout_ms=options.timeout_ms,
+                allow_private_urls=allow_private_urls,
+            )
+            if not _same_site(urlparse(page.url).hostname or "", base_host):
+                logger.info("Crawl skipped %s: redirected off-site to %s", target, page.url)
+                continue
+            landed = _normalize_crawl_url(page.url) or page.url
+            if landed != target and landed in visited:
+                continue
+            visited.add(landed)
+
+            if options.dismiss_popups:
+                await dismiss_popups(page)
+            if options.wait_after_load_ms > 0:
+                await page.wait_for_timeout(min(options.wait_after_load_ms, 1500))
+            if options.enable_long_scroll:
+                await scroll_and_wait(
+                    page,
+                    scroll_step_px=options.scroll_step_px,
+                    scroll_delay_ms=options.scroll_delay_ms,
+                    max_scroll_steps=options.max_scroll_steps,
+                )
+            if options.enable_load_more and options.max_load_more_clicks > 0:
+                load_more_clicks += await click_load_more_buttons(
+                    page,
+                    max_clicks=options.max_load_more_clicks,
+                )
+
+            page_num += 1
+            shot_file = screenshots_dir / f"site_{page_num:03d}_{_slug_for_url(landed)}.png"
+            await _capture_full_page_to_file(
+                page,
+                shot_file,
+                screenshots_dir,
+                storage_dir,
+                save_tiles=False,
+            )
+            saved_paths.append(_to_portable_path(shot_file, storage_dir))
+            remaining -= 1
+
+            for link in await _extract_same_site_links(page, base_host):
+                if link not in visited and link not in queued:
+                    queued.add(link)
+                    queue.append(link)
+        except Exception as exc:  # one bad page must not abort the whole site crawl
+            logger.warning("Crawl failed for %s: %s", target, exc)
+            continue
+
+    return saved_paths, load_more_clicks
+
+
 async def _capture_with_browser(
     url: str,
     options: ResolvedCaptureOptions,
@@ -307,6 +461,11 @@ async def _capture_with_browser(
 
         page_title = await page.title()
         final_url = page.url
+        crawl_seed_links: list[str] = []
+        if options.crawl_site:
+            crawl_seed_links = await _extract_same_site_links(
+                page, (urlparse(final_url).hostname or "").lower()
+            )
 
         if options.enable_pagination and options.max_pagination_pages > 1:
             base_host = (urlparse(final_url).hostname or "").lower()
@@ -364,6 +523,20 @@ async def _capture_with_browser(
                 )
                 page_paths.append(_to_portable_path(page_file, storage_dir))
                 pages_captured += 1
+
+        if options.crawl_site:
+            site_paths, crawl_clicks = await _crawl_site_pages(
+                page,
+                final_url,
+                crawl_seed_links,
+                options,
+                screenshots_dir,
+                storage_dir,
+                allow_private_urls,
+            )
+            page_paths.extend(site_paths)
+            pages_captured += len(site_paths)
+            total_load_more_clicks += crawl_clicks
 
         return (
             page_title,
@@ -476,6 +649,9 @@ async def capture_website(
     create_execution(settings.database_path, record)
 
     overall_timeout_s = max(10.0, (resolved.timeout_ms / 1000.0) * 3.0)
+    if resolved.crawl_site:
+        # Give every crawled page its own budget so whole-site captures are not cut off early.
+        overall_timeout_s += resolved.max_crawl_pages * max(20.0, resolved.timeout_ms / 1000.0)
     started = time.perf_counter()
 
     try:
