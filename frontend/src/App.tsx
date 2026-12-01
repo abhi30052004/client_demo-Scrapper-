@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   Camera,
   CheckCircle2,
   Clock,
@@ -29,6 +30,7 @@ import {
   resolveApiUrl,
 } from "./api";
 import JourneyAutomation from "./components/JourneyAutomation";
+import WebsiteMonitoring from "./components/WebsiteMonitoring";
 import type {
   CaptureOptionsPayload,
   ExecutionRecord,
@@ -100,7 +102,7 @@ export default function App() {
   const [websites, setWebsites] = useState<WebsiteSummary[]>([]);
   const [totalCaptures, setTotalCaptures] = useState(0);
   const [totalWebsites, setTotalWebsites] = useState(0);
-  const [activeTab, setActiveTab] = useState<"capture" | "journey">("capture");
+  const [activeTab, setActiveTab] = useState<"capture" | "journey" | "monitoring">("capture");
   const [viewMode, setViewMode] = useState<"history" | "websites">("history");
 
   const [selectedExecution, setSelectedExecution] = useState<ExecutionRecord | null>(null);
@@ -352,6 +354,20 @@ export default function App() {
             >
               <Route className="h-4 w-4" />
               Journey Automation
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "monitoring"}
+              onClick={() => setActiveTab("monitoring")}
+              className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition ${
+                activeTab === "monitoring"
+                  ? "bg-amber-600 text-white shadow"
+                  : "text-slate-400 hover:text-white"
+              }`}
+            >
+              <Activity className="h-4 w-4" />
+              Website Monitoring
             </button>
           </div>
 
@@ -653,8 +669,11 @@ export default function App() {
           />
         </div>
 
+        {/* Website Monitoring */}
+        {activeTab === "monitoring" && <WebsiteMonitoring />}
+
         {/* Capture Details Drawer / Panel */}
-        {selectedExecution && (
+        {activeTab !== "monitoring" && selectedExecution && (
           <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-6 shadow-2xl">
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800 pb-4">
               <div className="space-y-1">
@@ -792,6 +811,7 @@ export default function App() {
         )}
 
         {/* Capture History & Website-wise Organization */}
+        {activeTab !== "monitoring" && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
             <div>
@@ -1041,6 +1061,7 @@ export default function App() {
             </div>
           )}
         </section>
+        )}
       </main>
 
       {/* Full Screenshot Lightbox Preview */}

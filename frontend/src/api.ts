@@ -8,13 +8,38 @@ import type {
   JourneyPresetsResponse,
   JourneyRequestPayload,
   JourneyResponse,
+  MonitorCheckRecord,
+  MonitorChecksResponse,
+  MonitorDeleteResponse,
+  MonitorTarget,
+  MonitorTargetConfigPayload,
+  MonitorTargetListResponse,
+  MonitorVersionDetailResponse,
+  MonitorVersionRecord,
+  MonitorVersionsResponse,
   WebsitesResponse,
 } from "./types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "";
+const MONITOR_API_BASE = import.meta.env.VITE_MONITOR_API_BASE ?? API_BASE;
+const MONITOR_SCREENSHOT_BASE = import.meta.env.VITE_MONITOR_SCREENSHOT_BASE ?? "";
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, init);
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function requestJsonWithBase<T>(
+  base: string,
+  path: string,
+  init?: RequestInit
+): Promise<T> {
+  const response = await fetch(`${base}${path}`, init);
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
@@ -27,9 +52,17 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // keep default status message
     }
-    throw new Error(message);
+    throw new ApiError(message, response.status);
   }
   return (await response.json()) as T;
+}
+
+function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return requestJsonWithBase<T>(API_BASE, path, init);
+}
+
+function requestMonitorJson<T>(path: string, init?: RequestInit): Promise<T> {
+  return requestJsonWithBase<T>(MONITOR_API_BASE, path, init);
 }
 
 export function fetchHealth(): Promise<HealthResponse> {
@@ -93,4 +126,78 @@ export function runJourney(payload: JourneyRequestPayload): Promise<JourneyRespo
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+export function createMonitorTarget(
+  payload: MonitorTargetConfigPayload
+): Promise<MonitorTarget> {
+  return requestMonitorJson<MonitorTarget>("/api/monitor/targets", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchMonitorTargets(
+  enabledOnly = false
+): Promise<MonitorTargetListResponse> {
+  const qs = enabledOnly ? "?enabled_only=true" : "";
+  return requestMonitorJson<MonitorTargetListResponse>(`/api/monitor/targets${qs}`);
+}
+
+export function fetchMonitorTarget(targetId: string): Promise<MonitorTarget> {
+  return requestMonitorJson<MonitorTarget>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}`
+  );
+}
+
+export function deleteMonitorTarget(targetId: string): Promise<MonitorDeleteResponse> {
+  return requestMonitorJson<MonitorDeleteResponse>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export function runMonitorCheck(targetId: string): Promise<MonitorCheckRecord> {
+  return requestMonitorJson<MonitorCheckRecord>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}/check`,
+    { method: "POST" }
+  );
+}
+
+export function fetchMonitorChecks(
+  targetId: string,
+  limit = 50
+): Promise<MonitorChecksResponse> {
+  return requestMonitorJson<MonitorChecksResponse>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}/checks?limit=${limit}`
+  );
+}
+
+export function fetchMonitorVersions(
+  targetId: string,
+  limit = 50
+): Promise<MonitorVersionsResponse> {
+  return requestMonitorJson<MonitorVersionsResponse>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}/versions?limit=${limit}`
+  );
+}
+
+export function fetchMonitorVersionDetail(
+  versionId: string
+): Promise<MonitorVersionDetailResponse> {
+  return requestMonitorJson<MonitorVersionDetailResponse>(
+    `/api/monitor/versions/${encodeURIComponent(versionId)}`
+  );
+}
+
+export function resolveMonitorScreenshotUrl(version: MonitorVersionRecord): string {
+  if (MONITOR_SCREENSHOT_BASE) {
+    const base = MONITOR_SCREENSHOT_BASE.replace(/\/+$/, "");
+    const rel = version.screenshot_path.replace(/^\/+/, "");
+    return `${base}/${rel}`;
+  }
+  return `${MONITOR_API_BASE}/api/monitor/versions/${encodeURIComponent(
+    version.version_id
+  )}/screenshot`;
 }

@@ -177,3 +177,165 @@ export interface SavedSite {
   url: string;
   created_at: string;
 }
+
+export type MonitorIntervalPreset = "15m" | "1h" | "1d" | "custom";
+
+export type MonitorCheckStatus =
+  | "baseline_saved"
+  | "unchanged"
+  | "changed"
+  | "failed"
+  | "blocked";
+
+export type Tier1Decision =
+  | "baseline"
+  | "no_change"
+  | "dom_only"
+  | "visual_only"
+  | "both";
+
+export interface MonitorTargetConfigPayload {
+  url: string;
+  target_id?: string;
+  name?: string;
+  interval_preset: MonitorIntervalPreset;
+  custom_interval_seconds?: number;
+  viewport_width?: number;
+  viewport_height?: number;
+  timeout_ms?: number;
+  wait_after_load_ms?: number;
+  disable_animations?: boolean;
+  scroll_to_load?: boolean;
+  confirm_noise?: boolean;
+  noise_confirm_delay_ms?: number;
+  allow_private_urls?: boolean | null;
+  enabled?: boolean;
+}
+
+export interface MonitorTarget {
+  target_id: string;
+  url: string;
+  domain: string;
+  name: string;
+  interval_preset: MonitorIntervalPreset;
+  interval_seconds: number;
+  viewport_width: number;
+  viewport_height: number;
+  timeout_ms: number;
+  wait_after_load_ms: number;
+  disable_animations: boolean;
+  scroll_to_load: boolean;
+  confirm_noise: boolean;
+  noise_confirm_delay_ms: number;
+  allow_private_urls: boolean | null;
+  enabled: boolean;
+  latest_version: number;
+  last_checked_at: string | null;
+  next_run_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MonitorTargetListResponse {
+  total: number;
+  targets: MonitorTarget[];
+}
+
+export interface FingerprintSet {
+  dom_content_hash: string;
+  dom_structure_hash: string;
+  screenshot_phash: string;
+}
+
+export interface ChangedRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  area: number;
+  change_ratio: number;
+  region_type: "image" | "canvas" | "visual" | "dom_mapped";
+  ocr_text: string | null;
+  ocr_status: string | null;
+  confirmed: boolean;
+}
+
+export interface SemanticChange {
+  change_type: string;
+  severity: "high" | "medium" | "low";
+  summary: string;
+  element_key: string | null;
+  old_value: string | null;
+  new_value: string | null;
+  selector_hint: string | null;
+  parent_context: string | null;
+  coordinates: number[] | null;
+}
+
+export interface MonitorVersionRecord {
+  version_id: string;
+  target_id: string;
+  version_number: number;
+  url: string;
+  final_url: string;
+  page_title: string;
+  captured_at: string;
+  fingerprints: FingerprintSet;
+  dom_snapshot_path: string;
+  screenshot_path: string;
+  screenshot_width: number;
+  screenshot_height: number;
+  change_classifications: string[];
+  changed_regions: ChangedRegion[];
+  change_summary: Record<string, unknown>;
+  status: string;
+  is_baseline: boolean;
+}
+
+export interface MonitorCheckRecord {
+  check_id: string;
+  target_id: string;
+  checked_at: string;
+  duration_seconds: number;
+  status: MonitorCheckStatus;
+  baseline_version_number: number | null;
+  new_version_number: number | null;
+  url: string;
+  final_url: string | null;
+  page_title: string | null;
+  fingerprints: FingerprintSet | null;
+  tier1_decision: Tier1Decision | null;
+  ssim_score: number | null;
+  visual_diff_ratio: number | null;
+  change_classifications: string[];
+  changed_regions: ChangedRegion[];
+  semantic_changes: SemanticChange[];
+  ocr_findings: Record<string, unknown>[];
+  noise_filtered_count: number;
+  error_details: string | null;
+}
+
+export interface MonitorChecksResponse {
+  target_id: string;
+  total: number;
+  checks: MonitorCheckRecord[];
+}
+
+export interface MonitorVersionsResponse {
+  target_id: string;
+  total: number;
+  versions: MonitorVersionRecord[];
+}
+
+export interface MonitorVersionDetailResponse {
+  version: MonitorVersionRecord;
+  change_classifications: string[];
+  changed_regions: ChangedRegion[];
+  semantic_changes: SemanticChange[];
+  change_summary: Record<string, unknown>;
+}
+
+export interface MonitorDeleteResponse {
+  status: string;
+  target_id: string;
+}
