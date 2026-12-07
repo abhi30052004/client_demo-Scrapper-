@@ -13,6 +13,7 @@ from playwright.async_api import (
     Locator,
     Page,
     Playwright,
+    Response,
     Route,
     TimeoutError as PlaywrightTimeoutError,
     async_playwright,
@@ -119,6 +120,19 @@ class BrowserSession:
             await self.page.route("**/*", self._guard_network_route)
         return self
 
+    async def new_page(self) -> Page:
+        """Open an additional tab in the same context, protected by the same SSRF route guard."""
+        assert self._context is not None, "BrowserSession must be entered before new_page()."
+        extra = await self._context.new_page()
+        if not self.allow_private_urls:
+            await extra.route("**/*", self._guard_network_route)
+        return extra
+
+    @property
+    def context(self) -> BrowserContext | None:
+        """The underlying browser context (shares cookies with its APIRequestContext)."""
+        return self._context
+
     async def __aexit__(
         self,
         exc_type: type[BaseException] | None,
@@ -145,13 +159,18 @@ async def navigate_to_url(
     timeout_ms: int = 30000,
     *,
     allow_private_urls: bool = False,
-) -> None:
-    """Navigate to a URL and wait for DOM content and best-effort network idle."""
+) -> Response | None:
+    """Navigate to a URL and wait for DOM content and best-effort network idle.
+
+    Returns the main document response (callers may ignore it) so HTTP status codes such as
+    404/410/5xx can be distinguished from a successful load.
+    """
     validate_http_url(url, allow_private=allow_private_urls)
-    await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+    response = await page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
     validate_http_url(page.url, allow_private=allow_private_urls)
     with suppress(PlaywrightTimeoutError):
         await page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 8000))
+    return response
 
 
 async def _click_first_visible(page: Page, selectors: tuple[str, ...]) -> bool:

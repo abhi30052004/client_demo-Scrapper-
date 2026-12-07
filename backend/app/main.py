@@ -98,6 +98,25 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Website Monitoring API on the same server/port as capture, so the frontend's /api proxy reaches it.
+from .change_monitor.api import _default_runtime as _monitor_runtime  # noqa: E402
+from .change_monitor.api import router as monitor_router  # noqa: E402
+from .change_monitor.server import _resolve_safe_version_screenshot  # noqa: E402
+
+app.include_router(monitor_router)
+
+
+@app.get("/api/monitor/versions/{version_id}/screenshot", tags=["change-monitor"])
+async def serve_monitor_version_screenshot(version_id: str, download: bool = False) -> FileResponse:
+    """Serve a single-page monitoring version's full screenshot."""
+    path, version_number = _resolve_safe_version_screenshot(_monitor_runtime.storage, version_id)
+    headers = (
+        {"Content-Disposition": f'attachment; filename="v{version_number}_{version_id}.png"'}
+        if download
+        else None
+    )
+    return FileResponse(path=path, media_type="image/png", headers=headers)
+
 
 def _collect_execution_screenshots(
     record: ExecutionRecord,

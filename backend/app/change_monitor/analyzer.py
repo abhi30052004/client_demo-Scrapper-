@@ -798,24 +798,44 @@ def _default_ocr_region(crop_bgr: np.ndarray) -> tuple[str | None, str]:
         return None, "unavailable"
 
 
+ALIGN_PAD_VALUE = 255
+
+
+def _pad_to(img: np.ndarray, height: int, width: int) -> np.ndarray:
+    """Pad an image on the bottom/right to (height, width) without rescaling any pixel."""
+    h, w = img.shape[:2]
+    if h == height and w == width:
+        return img
+    channels = img.shape[2] if img.ndim == 3 else None
+    shape = (height, width, channels) if channels else (height, width)
+    canvas = np.full(shape, ALIGN_PAD_VALUE, dtype=img.dtype)
+    canvas[:h, :w] = img
+    return canvas
+
+
 def _align_images(img_a: np.ndarray, img_b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Align two BGR screenshots to matching dimensions without distorting aspect ratio."""
+    """Bring two screenshots to the same canvas size by padding only - never by resizing.
+
+    Resizing one screenshot to the other's width would rescale every pixel and hide real layout
+    changes (a page that became wider would look "the same, just smaller"). Padding keeps both
+    images at 1:1 scale, so any width/height difference appears as a changed region.
+    """
     ha, wa = img_a.shape[:2]
     hb, wb = img_b.shape[:2]
+    target_h, target_w = max(ha, hb), max(wa, wb)
+    return _pad_to(img_a, target_h, target_w), _pad_to(img_b, target_h, target_w)
 
-    if wb != wa:
-        scaled_hb = max(1, round(hb * (wa / float(wb))))
-        img_b = cv2.resize(img_b, (wa, scaled_hb), interpolation=cv2.INTER_AREA)
-        hb = scaled_hb
 
-    target_h = max(ha, hb)
-    if ha < target_h:
-        pad_a = np.full((target_h - ha, wa, 3), 255, dtype=np.uint8)
-        img_a = np.vstack([img_a, pad_a])
-    if hb < target_h:
-        pad_b = np.full((target_h - hb, wa, 3), 255, dtype=np.uint8)
-        img_b = np.vstack([img_b, pad_b])
-    return img_a, img_b
+def screenshot_dimension_change(png_a: bytes, png_b: bytes) -> dict[str, int] | None:
+    """Return the width/height of two PNGs when they differ (a layout signal in its own right)."""
+    img_a = cv2.imdecode(np.frombuffer(png_a, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    img_b = cv2.imdecode(np.frombuffer(png_b, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+    if img_a is None or img_b is None:
+        return None
+    (ha, wa), (hb, wb) = img_a.shape[:2], img_b.shape[:2]
+    if (ha, wa) == (hb, wb):
+        return None
+    return {"old_width": int(wa), "old_height": int(ha), "new_width": int(wb), "new_height": int(hb)}
 
 
 def _boxes_intersect(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:

@@ -212,6 +212,8 @@ export interface MonitorTargetConfigPayload {
   noise_confirm_delay_ms?: number;
   allow_private_urls?: boolean | null;
   enabled?: boolean;
+  crawl_site?: boolean;
+  max_pages?: number;
 }
 
 export interface MonitorTarget {
@@ -231,6 +233,8 @@ export interface MonitorTarget {
   noise_confirm_delay_ms: number;
   allow_private_urls: boolean | null;
   enabled: boolean;
+  crawl_site: boolean;
+  max_pages: number;
   latest_version: number;
   last_checked_at: string | null;
   next_run_at: string | null;
@@ -272,6 +276,47 @@ export interface SemanticChange {
   selector_hint: string | null;
   parent_context: string | null;
   coordinates: number[] | null;
+  page_url?: string | null;
+  screenshot_path?: string | null;
+  before_screenshot_path?: string | null;
+}
+
+export type PageCheckStatus = "baseline" | "unchanged" | "changed" | "added" | "removed" | "failed";
+
+export interface PageCheckResult {
+  page_url: string;
+  page_title: string | null;
+  status: PageCheckStatus;
+  changed_aspects: string[];
+  changes: SemanticChange[];
+  screenshots: string[];
+  full_page_screenshot: string | null;
+  version_number: number | null;
+  noise_filtered_count: number;
+  error: string | null;
+}
+
+export interface MonitorPageVersionRecord {
+  version_id: string;
+  target_id: string;
+  page_key: string;
+  version_number: number;
+  url: string;
+  page_title: string | null;
+  captured_at: string;
+  check_id: string | null;
+  status: PageCheckStatus;
+  changed_aspects: string[];
+  changes: SemanticChange[];
+  screenshots: string[];
+  full_page_screenshot: string | null;
+  reference_screenshot?: string | null;
+}
+
+export interface MonitorPageHistoryResponse {
+  target_id: string;
+  total: number;
+  versions: MonitorPageVersionRecord[];
 }
 
 export interface MonitorVersionRecord {
@@ -315,6 +360,9 @@ export interface MonitorCheckRecord {
   ocr_findings: Record<string, unknown>[];
   noise_filtered_count: number;
   error_details: string | null;
+  mode?: "page" | "site";
+  pages_crawled?: number;
+  page_results?: PageCheckResult[];
 }
 
 export interface MonitorChecksResponse {

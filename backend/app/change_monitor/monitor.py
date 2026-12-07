@@ -28,6 +28,7 @@ from .analyzer import (
     confirm_persistent_changes,
     compute_fingerprints,
     extract_dom_snapshot,
+    screenshot_dimension_change,
     summarize_classifications,
 )
 from .storage import (
@@ -269,18 +270,21 @@ def _run_playwright_in_proactor(
     baseline_dom: dict[str, Any] | None,
     baseline_png: bytes | None,
 ) -> dict[str, Any]:
-    """Run Playwright inside a Windows ProactorEventLoop when caller runs on SelectorEventLoop."""
-    return asyncio.run(
-        _capture_and_evaluate_with_playwright(
-            target,
-            settings,
-            has_baseline=has_baseline,
-            baseline_fp=baseline_fp,
-            baseline_dom=baseline_dom,
-            baseline_png=baseline_png,
-        ),
-        loop_factory=asyncio.ProactorEventLoop,
-    )
+    """Run Playwright inside a Windows ProactorEventLoop when caller runs on SelectorEventLoop.
+
+    asyncio.Runner is used because asyncio.run() only accepts loop_factory on Python 3.12+.
+    """
+    with asyncio.Runner(loop_factory=asyncio.ProactorEventLoop) as runner:  # type: ignore[attr-defined]
+        return runner.run(
+            _capture_and_evaluate_with_playwright(
+                target,
+                settings,
+                has_baseline=has_baseline,
+                baseline_fp=baseline_fp,
+                baseline_dom=baseline_dom,
+                baseline_png=baseline_png,
+            )
+        )
 
 
 class ChangeMonitorService:
@@ -296,6 +300,15 @@ class ChangeMonitorService:
         self.settings = settings or (storage.settings if storage else MonitorSettings())
         self.storage = storage or MonitorStorage(self.settings)
         self.capture_fn = capture_fn
+        # One scan or screenshot batch per target at a time (they share the page baselines).
+        self._target_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+    def _target_lock(self, target_id: str) -> asyncio.Lock:
+        key = (id(asyncio.get_running_loop()), target_id)
+        lock = self._target_locks.get(key)
+        if lock is None:
+            lock = self._target_locks[key] = asyncio.Lock()
+        return lock
 
     def register_target(self, config: MonitorTargetConfig) -> MonitorTarget:
         """Create or update a monitored website target."""
@@ -370,6 +383,9 @@ class ChangeMonitorService:
         target = self.storage.get_target(target_id)
         if target is None:
             raise KeyError(f"Monitor target '{target_id}' not found.")
+
+        if target.crawl_site and self.capture_fn is None:
+            return await self._run_site_check(target)
 
         started = time.perf_counter()
         check_id = str(uuid.uuid4())
@@ -540,6 +556,10 @@ class ChangeMonitorService:
                     "changed_region_count": len(changed_regions),
                     "ocr_findings": ocr_findings,
                     "noise_filtered_count": noise_filtered_count,
+                    # Screenshots are compared at 1:1 scale; a size difference is reported, not hidden.
+                    "screenshot_dimension_change": screenshot_dimension_change(
+                        baseline_png, state.screenshot_bytes
+                    ),
                 },
             )
             record = MonitorCheckRecord(
@@ -607,12 +627,67 @@ class ChangeMonitorService:
             )
             return self._finalize_check(target, record)
 
+    async def _run_site_check(self, target: MonitorTarget) -> MonitorCheckRecord:
+        """Whole-site, structure-first check: crawl -> scrape -> compare -> locate -> screenshot -> save."""
+        from .site_monitor import run_site_check
+
+        started = time.perf_counter()
+        checked_at = utc_now_iso()
+
+        def _failure(status: str, details: str) -> MonitorCheckRecord:
+            return MonitorCheckRecord(
+                check_id=str(uuid.uuid4()),
+                target_id=target.target_id,
+                checked_at=checked_at,
+                duration_seconds=round(time.perf_counter() - started, 3),
+                status=status,  # type: ignore[arg-type]
+                baseline_version_number=target.latest_version or None,
+                url=target.url,
+                error_details=details,
+                mode="site",
+            )
+
+        try:
+            async with self._target_lock(target.target_id):
+                record = await run_site_check(target, self.settings, self.storage)
+        except JourneyBlockedError as exc:
+            logger.warning("Site monitor blocked by anti-bot gate for %s: %s", target.url, exc)
+            record = _failure("blocked", str(exc))
+        except TimeoutError:
+            logger.warning("Site monitor timed out for %s", target.url)
+            record = _failure(
+                "failed",
+                "TimeoutError: Site crawl exceeded its time budget; lower 'max pages' or check the site.",
+            )
+        except Exception:
+            logger.exception("Site monitor failed for %s", target.url)
+            record = _failure("failed", traceback.format_exc())
+        return self._finalize_check(target, record)
+
+    async def process_screenshot_backlog(
+        self, target_id: str, *, limit: int | None = None
+    ) -> dict[str, Any]:
+        """Capture queued baseline screenshots for pages that only have a structural baseline."""
+        from .site_monitor import process_screenshot_backlog
+
+        target = self.storage.get_target(target_id)
+        if target is None:
+            raise KeyError(f"Monitor target '{target_id}' not found.")
+        if not target.crawl_site:
+            return {"skipped": "single-page targets always store a screenshot per version"}
+        async with self._target_lock(target_id):
+            return await process_screenshot_backlog(target, self.settings, self.storage, limit=limit)
+
     def _finalize_check(self, target: MonitorTarget, record: MonitorCheckRecord) -> MonitorCheckRecord:
         self.storage.record_check(record)
+        interval = target.interval_seconds
+        if record.scan_status == "interrupted" and target.strategy.resume_interrupted_scans:
+            # Resume an interrupted large-site scan soon instead of waiting a full interval.
+            interval = min(interval, self.settings.resume_delay_seconds)
         self.storage.update_target_schedule(
             target.target_id,
             checked_at=record.checked_at,
-            next_run_at=compute_next_run_iso(target.interval_seconds),
+            next_run_at=compute_next_run_iso(interval),
         )
         return record
 
@@ -644,12 +719,33 @@ class MonitorScheduler:
 
         return list(await asyncio.gather(*(_guarded_run(t.target_id) for t in due_targets)))
 
+    async def run_screenshot_backlogs(self) -> dict[str, dict[str, Any]]:
+        """Process one background screenshot batch run for every site target with queued pages."""
+        if not self.service.settings.background_screenshots_enabled:
+            return {}
+        stats: dict[str, dict[str, Any]] = {}
+        for target in self.service.storage.list_targets(enabled_only=True):
+            if not target.crawl_site or not target.strategy.background_screenshots:
+                continue
+            if not self.service.storage.screenshot_job_counts(target.target_id).get("pending"):
+                continue
+            async with self._semaphore:
+                try:
+                    stats[target.target_id] = await self.service.process_screenshot_backlog(target.target_id)
+                except Exception:
+                    logger.exception("Background screenshot batch failed for %s", target.url)
+        return stats
+
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
             try:
                 await self.run_due_targets()
             except Exception:
                 logger.exception("Error during monitor scheduler tick.")
+            try:
+                await self.run_screenshot_backlogs()
+            except Exception:
+                logger.exception("Error during background screenshot batch.")
             with suppress(TimeoutError):
                 await asyncio.wait_for(
                     self._stop_event.wait(),

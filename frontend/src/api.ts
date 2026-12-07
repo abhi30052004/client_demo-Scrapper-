@@ -11,6 +11,7 @@ import type {
   MonitorCheckRecord,
   MonitorChecksResponse,
   MonitorDeleteResponse,
+  MonitorPageHistoryResponse,
   MonitorTarget,
   MonitorTargetConfigPayload,
   MonitorTargetListResponse,
@@ -200,4 +201,19 @@ export function resolveMonitorScreenshotUrl(version: MonitorVersionRecord): stri
   return `${MONITOR_API_BASE}/api/monitor/versions/${encodeURIComponent(
     version.version_id
   )}/screenshot`;
+}
+
+export function fetchMonitorPageHistory(
+  targetId: string,
+  limit = 200
+): Promise<MonitorPageHistoryResponse> {
+  return requestMonitorJson<MonitorPageHistoryResponse>(
+    `/api/monitor/targets/${encodeURIComponent(targetId)}/history?limit=${limit}`
+  );
+}
+
+/** URL of a stored change screenshot (path relative to the monitor storage directory). */
+export function resolveMonitorFileUrl(path: string): string {
+  const rel = path.replace(/^\/+/, "").split("/").map(encodeURIComponent).join("/");
+  return `${MONITOR_API_BASE}/api/monitor/files/${rel}`;
 }

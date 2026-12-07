@@ -93,6 +93,53 @@ The Vite dev server runs at `http://localhost:5173` and proxies `/api` requests 
 - `DELETE /api/executions/{execution_id}` — Delete a completed/failed execution and its storage folder.
 - `DELETE /api/executions` — Clear all non-active executions and their storage folders.
 
+## Website Change Monitoring: structural-first baselines
+
+Whole-site targets (`crawl_site: true`) are monitored **structurally first**; screenshots are
+supporting evidence captured selectively.
+
+- **First scan**: pages are discovered from the start URL, `sitemap.xml` (incl. sitemap indexes and
+  `Sitemap:` lines in `robots.txt`) and same-site links. `robots.txt` rules and `Crawl-delay` are honoured,
+  401/403 pages are never bypassed. Every page's DOM, text, links/buttons, images (+ file hashes),
+  background images, inline SVGs, computed styles, element geometry and public JSON responses are stored
+  with stable element IDs and element fingerprints. Only the **homepage** and **important pages** get a
+  full-page screenshot; all other pages are saved structure-only and queued for background batches.
+- **Later scans**: pages are compared with the latest *committed* baseline. Small changes get element/section
+  screenshots, major layout changes a full page. Nothing is screenshotted for unchanged pages.
+- **Baseline safety**: a scan writes uncommitted versions and is promoted atomically only when it completes.
+  Failed or interrupted scans never become the baseline; interrupted scans resume from their saved crawl queue.
+
+Per-target settings live in `strategy` on `POST /api/monitor/targets` (all optional), e.g.:
+
+```json
+{
+  "url": "https://example.com/",
+  "max_pages": 2000,
+  "strategy": {
+    "important_url_patterns": ["/pricing*", "/products/*"],
+    "important_max_depth": 1,
+    "sitemap_priority_threshold": 0.8,
+    "screenshot_batch_size": 10,
+    "screenshot_max_per_run": 50,
+    "crawl_concurrency": 2,
+    "request_delay_ms": 500,
+    "max_retries": 2,
+    "max_scan_minutes": 60
+  }
+}
+```
+
+New endpoints: `GET /api/monitor/targets/{id}/scans`, `GET /api/monitor/scans/{scan_id}/queue`,
+`GET /api/monitor/targets/{id}/screenshots/status`, `GET /api/monitor/targets/{id}/screenshots`,
+`POST /api/monitor/targets/{id}/screenshots/process`, `GET /api/monitor/targets/{id}/errors`,
+`GET /api/monitor/targets/{id}/pages/{page_key}/elements`; `history` accepts `include_uncommitted=true`.
+
+Tests (from `backend/`, needs `python -m playwright install chromium`):
+
+```powershell
+.\venv\Scripts\python.exe -m pytest tests/test_selective_baseline.py -v
+```
+
 ## Focused Tests & Build
 
 Backend focused tests (from `backend/`):

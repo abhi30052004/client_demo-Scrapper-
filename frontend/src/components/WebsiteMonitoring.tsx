@@ -26,6 +26,7 @@ import {
   fetchMonitorChecks,
   fetchMonitorTargets,
   fetchMonitorVersionDetail,
+  fetchMonitorPageHistory,
   fetchMonitorVersions,
   resolveMonitorScreenshotUrl,
   runMonitorCheck,
@@ -39,6 +40,9 @@ import type {
   MonitorVersionDetailResponse,
   MonitorVersionRecord,
 } from "../types";
+import SiteCheckView from "./SiteCheckView";
+import { SiteCompareView, SiteVersionsView } from "./SiteHistoryViews";
+import type { MonitorPageVersionRecord } from "../types";
 
 const INTERVAL_OPTIONS: { value: MonitorIntervalPreset; label: string }[] = [
   { value: "15m", label: "15 minutes" },
@@ -219,6 +223,8 @@ export default function WebsiteMonitoring() {
   const [nameInput, setNameInput] = useState("");
   const [intervalPreset, setIntervalPreset] = useState<MonitorIntervalPreset>("1h");
   const [customSeconds, setCustomSeconds] = useState(300);
+  const [crawlSite, setCrawlSite] = useState(true);
+  const [maxPages, setMaxPages] = useState(25);
   const [isCreating, setIsCreating] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{
     type: "success" | "error";
@@ -235,6 +241,7 @@ export default function WebsiteMonitoring() {
   const [selectedTargetId, setSelectedTargetId] = useState<string | null>(null);
   const [checks, setChecks] = useState<MonitorCheckRecord[]>([]);
   const [versions, setVersions] = useState<MonitorVersionRecord[]>([]);
+  const [pageHistory, setPageHistory] = useState<MonitorPageVersionRecord[]>([]);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<"changes" | "versions" | "compare" | "checks">(
@@ -303,12 +310,14 @@ export default function WebsiteMonitoring() {
     setDetailError(null);
     setSelectedVersionDetail(null);
     try {
-      const [checksRes, versionsRes] = await Promise.all([
+      const [checksRes, versionsRes, historyRes] = await Promise.all([
         fetchMonitorChecks(targetId, 50),
         fetchMonitorVersions(targetId, 50),
+        fetchMonitorPageHistory(targetId, 500).catch(() => ({ versions: [] as MonitorPageVersionRecord[] })),
       ]);
       setChecks(checksRes.checks);
       setVersions(versionsRes.versions);
+      setPageHistory(historyRes.versions);
       if (checksRes.checks[0]) {
         setLatestCheckByTarget((prev) => ({
           ...prev,
@@ -377,6 +386,8 @@ export default function WebsiteMonitoring() {
         interval_preset: intervalPreset,
         custom_interval_seconds:
           intervalPreset === "custom" ? Math.max(1, Number(customSeconds) || 60) : undefined,
+        crawl_site: crawlSite,
+        max_pages: maxPages,
       });
       setUrlInput("");
       setNameInput("");
@@ -441,6 +452,8 @@ export default function WebsiteMonitoring() {
         confirm_noise: target.confirm_noise,
         noise_confirm_delay_ms: target.noise_confirm_delay_ms,
         allow_private_urls: target.allow_private_urls,
+        crawl_site: target.crawl_site,
+        max_pages: target.max_pages,
         enabled: !target.enabled,
       });
       await loadTargets();
@@ -549,8 +562,8 @@ export default function WebsiteMonitoring() {
               Website Change Detection &amp; Monitoring
             </h2>
             <p className="text-xs text-slate-400">
-              Track DOM semantic changes, pricing shifts, and SSIM/OpenCV visual diffs across
-              scheduled intervals
+              Crawl every page, compare structure (content, CSS, layout, images, API data) on a
+              schedule, and screenshot only what changed
             </p>
           </div>
           <button
@@ -638,6 +651,30 @@ export default function WebsiteMonitoring() {
               Add Monitor
             </button>
           </div>
+
+          <div className="flex flex-wrap items-center gap-4 md:col-span-12">
+            <label className="flex items-center gap-2 text-xs text-slate-200">
+              <input
+                type="checkbox"
+                checked={crawlSite}
+                onChange={(e) => setCrawlSite(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-600 bg-slate-900 text-indigo-600"
+              />
+              Monitor entire site (crawl every page, compare structure, screenshot only what changed)
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-400">
+              Max pages
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={maxPages}
+                disabled={!crawlSite}
+                onChange={(e) => setMaxPages(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
+                className="w-20 rounded-lg border border-slate-700 bg-slate-950/90 px-2 py-1 text-xs text-white disabled:opacity-50"
+              />
+            </label>
+          </div>
         </form>
 
         {formFeedback && (
@@ -720,6 +757,9 @@ export default function WebsiteMonitoring() {
                         </span>
                         <span className="rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-400">
                           {formatInterval(target)}
+                        </span>
+                        <span className="rounded bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-400">
+                          {target.crawl_site ? `Whole site · up to ${target.max_pages} pages` : "Single page"}
                         </span>
                       </div>
                       <p className="truncate text-xs text-slate-400">{target.url}</p>
@@ -818,7 +858,10 @@ export default function WebsiteMonitoring() {
               {(
                 [
                   { id: "changes", label: "Detected Changes" },
-                  { id: "versions", label: `Versions (${versions.length})` },
+                  {
+                    id: "versions",
+                    label: `Versions (${selectedTarget.crawl_site ? pageHistory.length : versions.length})`,
+                  },
                   { id: "compare", label: "Before / After" },
                   { id: "checks", label: `Checks (${checks.length})` },
                 ] as const
@@ -860,6 +903,8 @@ export default function WebsiteMonitoring() {
                       No checks recorded yet. Click <strong>Run Check</strong> to capture the
                       initial baseline.
                     </p>
+                  ) : latestCheck.mode === "site" ? (
+                    <SiteCheckView check={latestCheck} />
                   ) : (
                     <>
                       <div className="grid gap-3 sm:grid-cols-4">
@@ -996,7 +1041,10 @@ export default function WebsiteMonitoring() {
               )}
 
               {/* Version History View */}
-              {detailTab === "versions" && (
+              {detailTab === "versions" && selectedTarget.crawl_site && (
+                <SiteVersionsView history={pageHistory} />
+              )}
+              {detailTab === "versions" && !selectedTarget.crawl_site && (
                 <div className="grid gap-6 lg:grid-cols-12">
                   <div className="space-y-2 lg:col-span-5">
                     {versions.length === 0 ? (
@@ -1130,7 +1178,10 @@ export default function WebsiteMonitoring() {
               )}
 
               {/* Before / After Screenshot Comparison */}
-              {detailTab === "compare" && (
+              {detailTab === "compare" && selectedTarget.crawl_site && (
+                <SiteCompareView history={pageHistory} />
+              )}
+              {detailTab === "compare" && !selectedTarget.crawl_site && (
                 <div className="space-y-4">
                   {versions.length === 0 ? (
                     <p className="py-8 text-center text-sm text-slate-400">
